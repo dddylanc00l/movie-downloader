@@ -35,6 +35,7 @@ from datetime import datetime
 
 import discord
 from discord.ext import commands
+from discord.ui import View
 
 # =============================================================
 # Credentials loader
@@ -2428,7 +2429,7 @@ async def run_queue_worker():
 async def on_ready():
     global AUTO_RESUMED_ONCE
 
-    print(f"✅ Logged in as {bot.user}")
+    print(f"[OK] Logged in as {bot.user}")
     ensure_queue_worker()
 
     if AUTO_RESUMED_ONCE:
