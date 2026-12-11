@@ -94,6 +94,24 @@ OPENSUBS_LANGUAGES = ("en", "nl")
 # video.  This selects which downloaded language becomes `Movie.srt`.
 PRIMARY_SUBTITLE_LANGUAGE = "nl"
 
+# =============================================================
+# Server Configuration
+# =============================================================
+SERVER_CONFIG = {
+    "vidcore": {
+        "name": "VidCore",
+        "base_url": "https://vidcore.io",
+        "referer": "https://vidcore.io/",
+        "id_type": "imdb_id",  # Uses IMDb IDs
+    },
+    "vidnest": {
+        "name": "VidNest",
+        "base_url": "https://vidnest.fun",
+        "referer": "https://vidnest.fun/",
+        "id_type": "tmdb_id",  # Uses TMDB IDs
+    },
+}
+
 if not DISCORD_TOKEN:
     print("❌ DISCORD_TOKEN is empty. Check credentials.txt.")
     sys.exit(1)
@@ -717,6 +735,28 @@ def search_imdb(query, limit=5):
     return [x for x in data.get('d', []) if x.get('id', '').startswith('tt')][:limit]
 
 
+def imdb_to_tmdb(imdb_id):
+    """Convert IMDb ID to TMDB ID using TMDB's search endpoint."""
+    if not imdb_id:
+        return None
+    # Remove 'tt' prefix and strip leading zeros
+    numeric_imdb = str(imdb_id).lstrip('tt').lstrip('0')
+    if not numeric_imdb:
+        return None
+    
+    url = f"https://api.themoviedb.org/3/search/external?external_source=imdb_id/{numeric_imdb}"
+    try:
+        r = requests.get(url, headers=HEADERS, timeout=10)
+        r.raise_for_status()
+        data = r.json()
+        results = data.get('results', [])
+        if results:
+            return results[0].get('id')
+    except Exception as e:
+        print(f"[imdb->tmdb] {e}")
+    return None
+
+
 def get_series_info(imdb_id):
     seasons = {}
     try:
@@ -772,6 +812,11 @@ def construct_vidcore_url(imdb_id, is_series=False, season=1, episode=1):
     if is_series:
         return f"https://vidcore.io/tv/{imdb_id}/{season}/{episode}"
     return f"https://vidcore.io/movie/{imdb_id}"
+
+
+def construct_vidnest_url(tmdb_id):
+    """Construct vidnest.fun movie URL using TMDB ID."""
+    return f"https://vidnest.fun/movie/{tmdb_id}"
 
 
 def check_internet():
@@ -1491,6 +1536,64 @@ def parse_selection(user_input, seasons):
 # =============================================================
 # UI
 # =============================================================
+
+class ServerSelect(discord.ui.Select):
+    """Discord UI component for selecting streaming server."""
+    
+    def __init__(self, view, results=None):
+        super().__init__(
+            placeholder="Select a server",
+            options=[
+                discord.SelectOption(label="Vidcore.io", emoji="🎬", description="Uses IMDb ID"),
+                discord.SelectOption(label="Vidnest.fun", emoji="🌐", description="Uses TMDB ID"),
+            ],
+            custom_id="server_select"
+        )
+        self.view = view
+        self.results = results or []
+        self.selected_server = None
+    
+    async def callback(self, interaction: discord.Interaction):
+        selected = self.values[0]
+        self.selected_server = selected
+        self.view.selected_server = selected
+        
+        # Send confirmation message
+        await interaction.response.send_message(
+            f"✅ Selected: **{selected}**\n\n"
+            f"⏳ Please wait while I queue your download...",
+            ephemeral=True
+        )
+
+
+class ServerView(View):
+    """View class for managing search results and server selection."""
+    
+    def __init__(self, ctx, title, results=None, server_select=None):
+        super().__init__(timeout=300)
+        self.ctx = ctx
+        self.title = title
+        self.results = results or []
+        self.selected_server = None
+        self.server_select = server_select
+        
+        # Add server selection component if results provided
+        if results and not server_select:
+            self.add_item(ServerSelect(self, results))
+    
+    def add_results(self, results):
+        """Add search results to the view."""
+        self.results = results
+    
+    def get_server_select(self):
+        """Get the server selection component."""
+        return self.server_select
+    
+    async def _server_selected(self, selected_server):
+        """Handle server selection."""
+        self.selected_server = selected_server
+
+
 class OwnerRestrictedView(discord.ui.View):
     def __init__(self, owner_id, timeout=120):
         super().__init__(timeout=timeout)
@@ -1573,6 +1676,57 @@ class YesNoView(OwnerRestrictedView):
     async def _no(self, interaction):
         self.answer = False
         await interaction.response.defer()
+        self.stop()
+
+
+class ServerSelect(discord.ui.Select):
+    """Discord select component for choosing streaming server."""
+    def __init__(self, view, prompt="Which server to use?"):
+        super().__init__(
+            custom_id="server_select",
+            placeholder=prompt,
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(label="Vidcore.io", description="Uses IMDb ID", emoji="🎬"),
+                discord.SelectOption(label="Vidnest.fun", description="Uses TMDB ID", emoji="🌐"),
+            ]
+        )
+        self._view = view
+
+    async def callback(self, interaction: discord.Interaction):
+        server = interaction.data["custom_id"].split("_")[1] if "_" in interaction.data["custom_id"] else interaction.data["custom_id"]
+        await interaction.response.defer()
+        self._view.selected_server = server
+        self._view.stop()
+
+
+class ServerView(OwnerRestrictedView):
+    """View for displaying search results and server selection."""
+    def __init__(self, owner_id, search_query, max_results=10, server_prompt="Which server to use?"):
+        super().__init__(owner_id)
+        self.search_query = search_query
+        self.max_results = max_results
+        self.server_prompt = server_prompt
+        self.results = []
+        self.selected_server = None
+        self._server_select = None
+
+    def add_results(self, results):
+        """Add search results to the view."""
+        self.results = results
+
+    def get_server_select(self):
+        """Get the server select component."""
+        if self._server_select is None:
+            self._server_select = ServerSelect(self, self.server_prompt)
+        return self._server_select
+
+    async def _server_selected(self, interaction):
+        """Handle server selection."""
+        server = interaction.data.get("values", [None])[0]
+        await interaction.response.defer()
+        self.selected_server = server
         self.stop()
 
 
@@ -1910,6 +2064,37 @@ async def run_movie(ctx, info, options, job_id, cancel_event):
 
     loop = asyncio.get_running_loop()
     url = construct_vidcore_url(imdb_id, False)
+
+
+async def run_vidnest_movie(ctx, info, options, job_id, cancel_event):
+    tmdb_id = info["tmdb_id"]
+    imdb_id = info["imdb_id"]
+    title = info["title"]
+
+    progress = DownloadProgress()
+    progress.title = title
+    progress.imdb_id = imdb_id
+    progress.tmdb_id = tmdb_id
+    progress.kind = "movie"
+    progress.quality_choice = options["quality"]
+    progress.additional_choice = options["additional"]
+    progress.subtitles = options["subtitles"]
+    progress.upscale = options["upscale"]
+    progress.owner_id = ctx.author.id
+    progress.channel_id = ctx.channel.id
+    progress.total_episodes = 1
+    progress.downloaded_episodes = 0
+    progress.completed_episodes = []
+    progress.in_progress = True
+    progress.completed = False
+    progress.completed_at = None
+    progress.start_time = time.time()
+    progress.save()
+
+    save_state(owner_id=ctx.author.id, channel_id=ctx.channel.id)
+
+    loop = asyncio.get_running_loop()
+    url = construct_vidnest_url(tmdb_id)
 
     ok = await asyncio.to_thread(
         download_one,

@@ -1,0 +1,21 @@
+[Unit]
+Description=VidCore Movie Discord Bot
+After=network.target
+
+[Service]
+Type=simple
+User=grap
+Group=grap
+WorkingDirectory=/home/grap/moviebot
+ExecStart=/home/grap/moviebot/venv/bin/python /home/grap/moviebot/bot.py
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=moviebot
+
+# Environment variables
+Environment="PYTHONUNBUFFERED=1"
+
+[Install]
+WantedBy=multi-user.target
