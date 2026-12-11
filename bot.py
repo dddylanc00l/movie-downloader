@@ -1863,6 +1863,52 @@ async def ask_yesno_in_channel(ctx, text):
     return bool(view.answer)
 
 
+async def ask_server_in_channel(ctx):
+    """Ask user which server to use: vidcore (IMDb-based) or vidnest (TMDB-based)"""
+    # Create a simple select view for server selection
+    class ServerSelectView(discord.ui.View):
+        def __init__(self, owner_id):
+            super().__init__(timeout=120)
+            self.owner_id = owner_id
+            self.answer = None
+            self._msg = None
+        
+        async def interaction_check(self, interaction):
+            return interaction.user.id == self.owner_id
+        
+        async def callback(self, interaction):
+            if self.answer is None:
+                self.answer = interaction.data.get("values", [None])[0]
+                self.stop()
+            await interaction.response.defer()
+    
+    view = ServerSelectView(ctx.author.id)
+    view.add_item(
+        discord.ui.Button(
+            style=discord.ButtonStyle.green,
+            label="Vidcore (IMDb-based)",
+            emoji="🎬",
+            custom_id="vidcore"
+        )
+    )
+    view.add_item(
+        discord.ui.Button(
+            style=discord.ButtonStyle.blue,
+            label="Vidnest (TMDB-based)",
+            emoji="🎬",
+            custom_id="vidnest"
+        )
+    )
+    
+    msg = await ctx.send("🎬 **Select the server to use for this download**:", view=view)
+    await view.wait()
+    try:
+        await msg.delete()
+    except Exception:
+        pass
+    return view.answer
+
+
 async def ask_series_range_in_channel(ctx, seasons):
     if len(seasons) > 25 or any(c > 25 for c in seasons.values()):
         return None, True
@@ -2280,7 +2326,7 @@ class _JobCtx:
 
 
 class Job:
-    def __init__(self, kind, ctx, info, options, selection=None):
+    def __init__(self, kind, ctx, info, options, selection=None, backend="vidcore"):
         self.job_id = next(job_id_counter)
         self.kind = kind
         self.owner_id = ctx.author.id
@@ -2292,6 +2338,7 @@ class Job:
         self.options = options
         self.selection = selection
         self.title = info.get("title", "")
+        self.backend = backend
         self.status = "queued"
         self.task = None
         self.done_event = asyncio.Event()
